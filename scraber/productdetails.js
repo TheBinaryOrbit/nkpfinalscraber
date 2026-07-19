@@ -5,9 +5,10 @@ import config from '../config.js';
 export async function extractProductDetails(pageurl, productInfo = {}) {
     console.log(`Extracting detailed product information for ${pageurl}`);
 
+    let browser;
     try {
 
-        const browser = await puppeteer.launch(config.browser);
+        browser = await puppeteer.launch(config.browser);
         const page = await browser.newPage();
         await page.goto(pageurl, { waitUntil: config.scraping.waitUntil, timeout: config.scraping.timeout });
 
@@ -94,5 +95,12 @@ export async function extractProductDetails(pageurl, productInfo = {}) {
             materials: [],
             careInstructions: []
         };
+    } finally {
+        // CRITICAL: always close the browser, otherwise every call leaks a
+        // Chromium process (+ its renderer/GPU subprocesses) that never
+        // dies, which is what pegs the VPS CPU/RAM at 100% over a run.
+        if (browser) {
+            await browser.close().catch(() => {});
+        }
     }
 }
