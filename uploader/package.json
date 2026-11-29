@@ -1,0 +1,13 @@
+{
+  "name": "uploader",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "upload": "node src/upload.js"
+  },
+  "dependencies": {
+    "dotenv": "^18.0.10",
+    "sharp": "^0.35.6"
+  }
+}
