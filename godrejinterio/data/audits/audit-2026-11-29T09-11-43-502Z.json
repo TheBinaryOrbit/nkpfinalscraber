@@ -1,0 +1,34 @@
+{
+  "startedAt": "2026-11-29T09:11:43.502Z",
+  "finishedAt": "2026-11-29T09:11:49.950Z",
+  "summary": {
+    "checked": 5,
+    "changed": 1,
+    "up": 0,
+    "down": 0,
+    "failed": 0
+  },
+  "changes": [
+    {
+      "productKey": "GINT886",
+      "sku": "56101522SD04902",
+      "name": "Vurv Mid Back Knitted Fabric Mesh Ergonomic Study Chair (Milan Red), DIY Installation",
+      "url": "https://interio.com/product/vurv-mid-back-knitted-fabric-mesh-ergonomic-study-chair-milan-red-56101522sd04902",
+      "scraped": {
+        "mrp": 9000,
+        "sale": 6590
+      },
+      "old": {
+        "mrp": 9000,
+        "sale": 6590
+      },
+      "new": {
+        "mrp": 8587,
+        "sale": 6590
+      },
+      "salePercent": 0,
+      "detectedAt": "2026-11-29T09:11:45.286Z"
+    }
+  ],
+  "problems": []
+}

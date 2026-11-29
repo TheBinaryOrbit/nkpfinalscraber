@@ -1,0 +1,18 @@
+{
+  "name": "godrejinterio",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "collect": "node src/scraper.js collect",
+    "scrape": "node src/scraper.js scrape",
+    "all": "node src/scraper.js all",
+    "coverage": "node src/scraper.js coverage",
+    "audit": "node src/auditor.js audit",
+    "audit:report": "node src/auditor.js report"
+  },
+  "dependencies": {
+    "dotenv": "^18.0.10",
+    "mongoose": "^9.13.1"
+  }
+}
