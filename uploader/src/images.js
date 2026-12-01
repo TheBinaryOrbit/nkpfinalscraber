@@ -8,7 +8,7 @@ const TEMP_DIR = process.env.UPLOADER_TEMP || fileURLToPath(new URL('../temp', i
 const RUN_DIR = path.join(TEMP_DIR, String(process.pid)); // own folder, so two uploaders can run side by side
 export const MAX_IMAGES = 5;
 const MAX_BYTES = 5 * 1024 * 1024;
-const HOSTS = ['interio.com', 'godrej-prod-media.s3.ap-south-1.amazonaws.com'];
+const HOSTS = ['interio.com', 'd3pcq0bxjs3n84.cloudfront.net'];
 const HEADERS = { 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/130 Safari/537.36' };
 
 // The type comes from the bytes: servers and file names are sometimes wrong.

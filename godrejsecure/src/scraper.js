@@ -2,9 +2,11 @@
 // node src/scraper.js scrape  [--limit 5]                   scrape pending links into secure_products
 // node src/scraper.js scrape  --category "Home Lockers"   only links of that category (exact name)
 // node src/scraper.js all                                   collect, then scrape
+// node src/scraper.js images  [--limit 5]                   replace S3 image links of saved products (no rescrape)
 // node src/scraper.js coverage                              list sitemap products that are not saved
 //
-// Product data comes from the JSON API the shop itself uses, so no HTML parsing is needed for products.
+// Product data comes from the JSON API the shop itself uses. Its image links point at a private S3 bucket (HTTP 403),
+// so the links that work (CloudFront, same file path) are read from the product page.
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -124,6 +126,35 @@ async function collect({ category }) {
   if (mismatched.length) console.log(`Check these categories:\n  ${mismatched.join('\n  ')}`);
 }
 
+// ---------- images ----------
+const isS3 = (url) => /\.amazonaws\.com\//i.test(url ?? '');
+const imagePath = (url) => {
+  const { pathname } = new URL(url);
+  try { return decodeURIComponent(pathname); } catch { return pathname; }
+};
+
+// Reads the product page and returns a function that turns an API image link into the link used on the page.
+// An image the page does not show gives null and is listed in resolve.missing.
+async function pageImages(pageUrl) {
+  const onPage = new Map();
+  for (const [raw] of (await get(pageUrl)).matchAll(/https:\/\/[a-z0-9]+\.cloudfront\.net\/[^"\\<>]+/g)) {
+    const url = new URL(decode(raw)).href;
+    onPage.set(imagePath(url), url);
+  }
+  const resolve = (url) => {
+    if (!url || !isS3(url)) return url || null;
+    const found = onPage.get(imagePath(url)) ?? null;
+    if (!found) resolve.missing.add(url);
+    return found;
+  };
+  resolve.missing = new Set();
+  return resolve;
+}
+
+const warnMissing = (productId, { missing }) => {
+  for (const url of missing) console.log(`    ${productId}: image not on the product page, left out: ${url}`);
+};
+
 // ---------- product ----------
 export async function fetchProduct(productId) {
   const p = await getJson(`${API}${productId}/`);
@@ -165,12 +196,15 @@ function weightOf(specs) {
 // "1 Year 6 Months Term Covered The company shall..." -> "1 Year 6 Months". The full terms stay in details.
 const warrantyOf = (v) => text(String(v ?? '').split(/\s*\bterms?\s+covered\b/i)[0]);
 
-function buildProduct(p, link) {
+function buildProduct(p, link, imageUrl) {
   const specs = clean(p.specifications);
   const technical = clean(p.technical_specifications);
   const spec = (re) => Object.entries(specs).find(([k, v]) => re.test(k) && v)?.[1] ?? null;
   const images = [...(p.images ?? [])].sort((a, b) => a.priority - b.priority)
-    .map((i) => ({ url: i.image_url, type: i.is_primary ? 'primary' : 'gallery', alt: p.name.trim() }));
+    .map((i) => ({ url: imageUrl(i.image_url), type: i.is_primary ? 'primary' : 'gallery', alt: p.name.trim() }))
+    .filter((i) => i.url);
+  const mainImage = imageUrl(p.thumbnail) ?? images[0]?.url ?? null;
+  if (!mainImage && (p.thumbnail || p.images?.length)) throw new Error(`Product ${p.id}: none of its images are on the product page`);
   const now = new Date();
   const price = priceOf(p);
   const id = String(p.id);
@@ -179,7 +213,7 @@ function buildProduct(p, link) {
     name: p.name.trim(),
     brand: BRAND,
     categories: link.categories,
-    mainImage: p.thumbnail ?? images[0]?.url ?? link.mainimage,
+    mainImage,
     description: text(p.description),
     faqs: (p.faq ?? []).map((f) => ({ question: text(f.question), answer: text(f.answer) })),
     sourceUrl: link.producturl,
@@ -201,7 +235,7 @@ function buildProduct(p, link) {
       shortDescription: text(p.short_description),
       description: text(p.description),
       features: (p.features ?? []).filter((f) => f.status !== false).sort((a, b) => a.priority - b.priority)
-        .map(({ feature__details: f }) => ({ title: text(f?.title), text: text(f?.desc), image: f?.desktop_image ?? null })),
+        .map(({ feature__details: f }) => ({ title: text(f?.title), text: text(f?.desc), image: imageUrl(f?.desktop_image) })),
       dimensions: dimensionsOf(specs),
       weightKg: weightOf(specs),
       warranty: warrantyOf(spec(/^warranty$/i) ?? p.warranty_title),
@@ -228,14 +262,16 @@ async function processLink(link) {
   const saved = await Product.findOne({ $or: [{ productKey: link.productId }, { 'variants.urlKey': link.urlKey }] }, 'productKey').lean();
   if (saved) return markDuplicate(link, saved);
 
-  const product = buildProduct(await fetchProduct(link.productId), link);
+  const imageUrl = await pageImages(link.producturl);
+  const product = buildProduct(await fetchProduct(link.productId), link, imageUrl);
   // 2. The same item listed twice under different ids: same item code and same name.
   const { itemCode } = product.variants[0];
   const twin = itemCode && await Product.findOne({ 'variants.itemCode': itemCode, name: product.name }, 'productKey').lean();
   if (twin) return markDuplicate(link, twin);
 
   await Product.create(product);
-  await ProductLink.updateOne({ _id: link._id }, { $set: { status: 'done', productKey: product.productKey }, $unset: { error: '' } });
+  warnMissing(product.productKey, imageUrl);
+  await ProductLink.updateOne({ _id: link._id }, { $set: { status: 'done', productKey: product.productKey, mainimage: product.mainImage }, $unset: { error: '' } });
   return { result: 'OK', productKey: product.productKey, text: `${product.productKey} ${product.name}` };
 }
 
@@ -286,6 +322,44 @@ async function scrape({ limit, category }) {
   console.log(`Done: ${count.OK} saved, ${count.DUP} duplicates skipped, ${count.FAIL} failed`);
 }
 
+// ---------- images of products saved earlier ----------
+// Only image links change; everything else on the product stays as it was scraped.
+async function repairImages({ limit }) {
+  const s3 = /\.amazonaws\.com\//i;
+  const products = await Product.find({
+    $or: [{ mainImage: s3 }, { 'variants.images.url': s3 }, { 'variants.features.image': s3 }],
+  }, 'productKey name sourceUrl mainImage variants.url variants.images variants.features').sort({ _id: 1 }).limit(limit || 0).lean();
+  console.log(`${products.length} product(s) with S3 image links`);
+  const count = { fixed: 0, failed: 0 };
+  let streak = 0;
+  for (const [i, product] of products.entries()) {
+    const tag = `[${i + 1}/${products.length}]`;
+    try {
+      const imageUrl = await pageImages(product.sourceUrl);
+      const $set = {};
+      for (const [n, v] of product.variants.entries()) {
+        $set[`variants.${n}.images`] = (v.images ?? []).map((x) => ({ ...x, url: imageUrl(x.url) })).filter((x) => x.url);
+        $set[`variants.${n}.features`] = (v.features ?? []).map((x) => ({ ...x, image: imageUrl(x.image) }));
+      }
+      $set.mainImage = imageUrl(product.mainImage) ?? $set['variants.0.images']?.[0]?.url;
+      if (!$set.mainImage) throw new Error('none of its images are on the product page');
+      await Product.updateOne({ _id: product._id }, { $set });
+      await ProductLink.updateOne({ productId: product.productKey }, { $set: { mainimage: $set.mainImage } });
+      console.log(tag, 'OK  ', product.productKey, product.name);
+      warnMissing(product.productKey, imageUrl);
+      count.fixed++;
+      streak = 0;
+    } catch (e) {
+      console.error(tag, 'FAIL', product.productKey, '-', e.message);
+      count.failed++;
+      streak++;
+    }
+    if (streak >= MAX_CONSECUTIVE_FAILURES) throw new Error(`Stopped after ${streak} failures in a row: blocked, offline, or the site changed`);
+    if (i < products.length - 1) await sleep(PRODUCT_DELAY_MS);
+  }
+  console.log(`Done: ${count.fixed} fixed, ${count.failed} failed`);
+}
+
 // ---------- coverage ----------
 async function coverage() {
   const urls = await sitemapUrls();
@@ -305,11 +379,12 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
     });
     const limit = Number(values.limit);
     if (!Number.isInteger(limit) || limit < 0) throw new Error('--limit must be a whole number');
-    if (!['collect', 'scrape', 'all', 'coverage'].includes(command)) throw new Error('Use: collect | scrape | all | coverage');
+    if (!['collect', 'scrape', 'all', 'images', 'coverage'].includes(command)) throw new Error('Use: collect | scrape | all | images | coverage');
     await connectDB();
     await Promise.all([Product.init(), ProductLink.init()]); // make sure the unique indexes exist
     if (command === 'collect' || command === 'all') await collect({ category: values.category });
     if (command === 'scrape' || command === 'all') await scrape({ limit, category: command === 'scrape' ? values.category : undefined });
+    if (command === 'images') await repairImages({ limit });
     if (command === 'coverage') await coverage();
   } catch (e) {
     console.error(e.message);
